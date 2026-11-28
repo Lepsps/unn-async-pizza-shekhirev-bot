@@ -1,0 +1,22 @@
+name: Pizza bot CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: make build
+      - name: Test the Docker image
+        run: |
+          docker run --rm \
+            --mount "type=bind,source=$PWD/tests,target=/app/tests,readonly" \
+            pizza-bot python -B -m unittest discover -s tests -v
