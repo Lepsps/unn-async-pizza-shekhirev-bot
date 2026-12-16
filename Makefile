@@ -7,4 +7,4 @@ test:
 	python3 -B -m unittest discover -s tests -v
 
 build:
-	docker build --tag pizza-bot .
+	docker build --tag pizza-bot-dz12 .

@@ -1,0 +1,10 @@
+**
+!requirements.txt
+!bot/
+!bot/**
+**/.git
+**/.env
+**/.env.*
+**/*.env
+**/__pycache__
+**/*.pyc
