@@ -71,6 +71,7 @@ jobs:
           docker tag pizza-bot-dz12 "$image:$GITHUB_SHA"
           docker tag pizza-bot-dz12 "$image:latest"
           printf '%s\n' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          docker push "$image:$GITHUB_SHA"
-          docker push "$image:latest"
+          # Publish only the tested platform, without the multi-manifest index.
+          docker push --platform linux/amd64 "$image:$GITHUB_SHA"
+          docker push --platform linux/amd64 "$image:latest"
           echo "DZ12 — \`$image:$GITHUB_SHA\`" >> "$GITHUB_STEP_SUMMARY"
