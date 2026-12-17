@@ -4,32 +4,27 @@ import asyncio
 import logging
 import sqlite3
 from typing import TYPE_CHECKING
-from weakref import WeakValueDictionary
 
 from aiogram.exceptions import AiogramError
 
 if TYPE_CHECKING:
-    from aiogram import Bot
+    from aiogram import Bot, Dispatcher
     from aiogram.types import Update
-
-    from bot.dispatcher import Dispatcher
 
 logger = logging.getLogger(__name__)
 
 
 async def start_long_polling(dispatcher: Dispatcher, bot: Bot) -> None:
     offset = 0
-    # Когда у пользователя нет активных и ожидающих задач, замок освободится.
-    locks: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()
+    allowed_updates = dispatcher.resolve_used_update_types()
 
-    async def process(update: Update, lock: asyncio.Lock) -> None:
-        async with lock:
-            try:
-                await dispatcher.dispatch(update)
-            except (AiogramError, OSError, sqlite3.Error) as error:
-                logger.warning(
-                    "Ошибка обработки %s (%s)", update.update_id, type(error).__name__
-                )
+    async def process(update: Update) -> None:
+        try:
+            await dispatcher.feed_update(bot, update)
+        except (AiogramError, OSError, sqlite3.Error) as error:
+            logger.warning(
+                "Ошибка обработки %s (%s)", update.update_id, type(error).__name__
+            )
 
     async with asyncio.TaskGroup() as tasks:
         while True:
@@ -38,7 +33,7 @@ async def start_long_polling(dispatcher: Dispatcher, bot: Bot) -> None:
                     offset=offset,
                     timeout=30,
                     limit=100,
-                    allowed_updates=["message", "callback_query"],
+                    allowed_updates=allowed_updates,
                 )
             except (AiogramError, OSError) as error:
                 logger.warning(
@@ -49,7 +44,4 @@ async def start_long_polling(dispatcher: Dispatcher, bot: Bot) -> None:
 
             for update in updates:
                 offset = max(offset, update.update_id + 1)
-                event = update.message or update.callback_query
-                if event and event.from_user:
-                    lock = locks.setdefault(event.from_user.id, asyncio.Lock())
-                    tasks.create_task(process(update, lock))
+                tasks.create_task(process(update))

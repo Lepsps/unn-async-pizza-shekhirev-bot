@@ -8,7 +8,7 @@ from aiogram import Bot
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.client.telegram import TelegramAPIServer
 
-from bot.dispatcher import Dispatcher
+from bot.dispatcher import create_dispatcher
 from bot.long_polling import start_long_polling
 from bot.sqlite_storage import SQLiteStorage
 
@@ -29,7 +29,7 @@ def create_bot() -> Bot:
 async def main() -> None:
     async with create_bot() as bot:
         with closing(SQLiteStorage(Path("data/orders.sqlite3"))) as storage:
-            await start_long_polling(Dispatcher(bot, storage), bot)
+            await start_long_polling(create_dispatcher(storage), bot)
 
 
 if __name__ == "__main__":

@@ -2,70 +2,92 @@ import asyncio
 import unittest
 from contextlib import closing
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-from bot.dispatcher import Dispatcher
+from aiogram import Bot
+from aiogram.types import Update
+
+from bot.dispatcher import create_dispatcher
+from bot.long_polling import start_long_polling
 from bot.sqlite_storage import SQLiteStorage
-from bot.storage import OrderDraft
+
+
+def update(number, user_id, event_type="message"):
+    return Update.model_validate(
+        {
+            "update_id": number,
+            event_type: {
+                "message_id": number,
+                "date": 1700000000,
+                "text": "/start",
+                "from": {"id": user_id, "first_name": "Аня", "is_bot": False},
+                "chat": {"id": -number, "type": "group"},
+            },
+        }
+    )
 
 
 class DispatcherTest(unittest.IsolatedAsyncioTestCase):
-    def setUp(self):
-        self.bot = AsyncMock()
-        self.storage = self.enterContext(closing(SQLiteStorage(Path(":memory:"))))
-        self.dispatcher = Dispatcher(self.bot, self.storage)
-        self.draft = OrderDraft(pizza="pepperoni")
-        self.storage.save(42, self.draft)
-        self.update = SimpleNamespace(
-            message=None,
-            callback_query=SimpleNamespace(
-                id="pick-size",
-                from_user=SimpleNamespace(id=42),
-                message=SimpleNamespace(chat=SimpleNamespace(id=-50), message_id=12),
-                data="medium",
-            ),
-        )
+    async def test_registering_another_update_type(self):
+        received = []
 
-    async def test_all_three_calls_start_before_any_response(self):
+        async def handle_edit(message):
+            received.append(message.message_id)
+
+        storage = self.enterContext(closing(SQLiteStorage(Path(":memory:"))))
+        dispatcher = create_dispatcher(storage)
+        dispatcher.edited_message.register(handle_edit)
+        self.assertCountEqual(
+            dispatcher.resolve_used_update_types(),
+            ["message", "callback_query", "edited_message"],
+        )
+        async with Bot(token="123456:test") as bot:
+            bot.send_message = AsyncMock()
+            await dispatcher.feed_update(bot, update(7, 1, "edited_message"))
+            bot.send_message.assert_not_called()
+        self.assertEqual(received, [7])
+
+    async def test_poll_continues_while_users_are_busy(self):
+        first, second, other = update(10, 1), update(11, 1), update(12, 2)
+        polls = asyncio.Queue()
         started = asyncio.Queue()
         release = asyncio.Event()
 
-        async def hold(**params):
-            started.put_nowait(params)
+        async def get_updates(**params):
+            polls.put_nowait(params)
+            if params["offset"] == 0:
+                return [first, second, other]
+            await asyncio.Event().wait()
+
+        async def send_message(**params):
+            started.put_nowait(params["chat_id"])
             await release.wait()
 
-        self.bot.send_message.side_effect = hold
-        self.bot.delete_message.side_effect = hold
-        self.bot.answer_callback_query.side_effect = hold
-        async with asyncio.timeout(1):
-            task = asyncio.create_task(self.dispatcher.dispatch(self.update))
-            try:
-                for _ in range(3):
-                    await started.get()
-                self.assertFalse(task.done())
-            finally:
+        bot = await self.enterAsyncContext(Bot(token="123456:test"))
+        bot.get_updates = get_updates
+        bot.send_message = send_message
+        storage = self.enterContext(closing(SQLiteStorage(Path(":memory:"))))
+        dispatcher = create_dispatcher(storage)
+        task = asyncio.create_task(start_long_polling(dispatcher, bot))
+        try:
+            async with asyncio.timeout(1):
+                params = await polls.get()
+                self.assertEqual(params["offset"], 0)
+                self.assertIn(params["timeout"], range(5, 61))
+                self.assertIn(params["limit"], range(1, 101))
+                self.assertCountEqual(
+                    params["allowed_updates"], ["message", "callback_query"]
+                )
+                self.assertEqual((await polls.get())["offset"], 13)
+                self.assertCountEqual(
+                    [await started.get(), await started.get()], [-10, -12]
+                )
+                await asyncio.sleep(0)
+                self.assertTrue(started.empty())
+                self.assertTrue(polls.empty())
                 release.set()
+                self.assertEqual(await started.get(), -11)
+        finally:
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
                 await task
-        self.bot.send_message.assert_awaited_once()
-        self.bot.delete_message.assert_awaited_once_with(chat_id=-50, message_id=12)
-        self.bot.answer_callback_query.assert_awaited_once_with(
-            callback_query_id="pick-size"
-        )
-
-    async def test_failed_next_menu_keeps_previous_order_step(self):
-        self.bot.send_message.side_effect = OSError()
-        with self.assertRaises(OSError):
-            await self.dispatcher.dispatch(self.update)
-        self.assertEqual(self.storage.get(42), self.draft)
-        self.bot.delete_message.assert_awaited_once()
-        self.bot.answer_callback_query.assert_awaited_once()
-
-    async def test_failed_deletion_still_answers_and_saves_choice(self):
-        self.bot.delete_message.side_effect = OSError()
-        with self.assertRaises(OSError):
-            await self.dispatcher.dispatch(self.update)
-        self.bot.answer_callback_query.assert_awaited_once()
-        self.assertEqual(
-            self.storage.get(42), OrderDraft(pizza="pepperoni", size="medium")
-        )

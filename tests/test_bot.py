@@ -6,33 +6,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-from bot.dispatcher import Dispatcher
+from bot.handlers.callback_query import handle_callback_query
+from bot.handlers.message import handle_message
 from bot.sqlite_storage import SQLiteStorage
 
 PIZZAS = {"margherita", "pepperoni", "four_cheese", "hawaiian", "napoletano"}
 SIZES = {"small", "medium", "large"}
 DRINKS = {"juice", "mors", "tea", "cola", "none"}
-
-
-def message(text="/start", user=1, chat=-100):
-    return SimpleNamespace(
-        message=SimpleNamespace(
-            text=text, from_user=SimpleNamespace(id=user), chat=SimpleNamespace(id=chat)
-        ),
-        callback_query=None,
-    )
-
-
-def callback(data, user=1, chat=-100):
-    return SimpleNamespace(
-        message=None,
-        callback_query=SimpleNamespace(
-            data=data,
-            id="click",
-            from_user=SimpleNamespace(id=user),
-            message=SimpleNamespace(chat=SimpleNamespace(id=chat), message_id=3),
-        ),
-    )
 
 
 class BotTest(unittest.IsolatedAsyncioTestCase):
@@ -43,25 +23,39 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
 
     def open_db(self):
         self.storage = self.enterContext(closing(SQLiteStorage(self.path)))
-        self.dispatcher = Dispatcher(self.bot, self.storage)
 
-    async def step(self, update):
+    async def start(self, user=1, chat=-100):
         self.bot.reset_mock()
-        await self.dispatcher.dispatch(update)
+        message = SimpleNamespace(
+            text="/start",
+            from_user=SimpleNamespace(id=user),
+            chat=SimpleNamespace(id=chat),
+        )
+        await handle_message(message, self.bot, self.storage)
+        self.bot.delete_message.assert_not_called()
+        self.bot.answer_callback_query.assert_not_called()
+        return self.sent_message(chat)
+
+    async def choose(self, data, user=1, chat=-100):
+        self.bot.reset_mock()
+        callback = SimpleNamespace(
+            data=data,
+            id="click",
+            from_user=SimpleNamespace(id=user),
+            message=SimpleNamespace(chat=SimpleNamespace(id=chat), message_id=3),
+        )
+        await handle_callback_query(callback, self.bot, self.storage)
+        self.bot.delete_message.assert_awaited_once_with(chat_id=chat, message_id=3)
+        self.bot.answer_callback_query.assert_awaited_once_with(
+            callback_query_id="click"
+        )
+        return self.sent_message(chat)
+
+    def sent_message(self, chat):
         self.bot.send_message.assert_awaited_once()
         params = self.bot.send_message.await_args.kwargs
         self.assertTrue(params["text"].strip())
-        if update.message:
-            self.bot.delete_message.assert_not_called()
-            self.bot.answer_callback_query.assert_not_called()
-            self.assertEqual(params["chat_id"], update.message.chat.id)
-        else:
-            chat = update.callback_query.message.chat.id
-            self.assertEqual(params["chat_id"], chat)
-            self.bot.delete_message.assert_awaited_once_with(chat_id=chat, message_id=3)
-            self.bot.answer_callback_query.assert_awaited_once_with(
-                callback_query_id="click"
-            )
+        self.assertEqual(params["chat_id"], chat)
         return params
 
     def labels(self, params, expected):
@@ -76,45 +70,45 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
     async def test_all_75_orders_use_their_button_labels(self):
         for pizza, size, drink in product(PIZZAS, SIZES, DRINKS):
             with self.subTest(pizza=pizza, size=size, drink=drink):
-                pizzas = self.labels(await self.step(message()), PIZZAS)
-                sizes = self.labels(await self.step(callback(pizza)), SIZES)
-                drinks = self.labels(await self.step(callback(size)), DRINKS)
+                pizzas = self.labels(await self.start(), PIZZAS)
+                sizes = self.labels(await self.choose(pizza), SIZES)
+                drinks = self.labels(await self.choose(size), DRINKS)
                 self.assertEqual(drinks["none"], "Без напитка")
-                summary = await self.step(callback(drink))
+                summary = await self.choose(drink)
                 for label in (pizzas[pizza], sizes[size], drinks[drink]):
                     self.assertIn(label, summary["text"])
 
     async def test_order_survives_restart_and_change_of_chat(self):
-        await self.step(message())
-        await self.step(callback("napoletano"))
-        await self.step(callback("large"))
+        await self.start()
+        await self.choose("napoletano")
+        await self.choose("large")
         self.storage.close()
         self.open_db()
-        summary = await self.step(callback("none", chat=550))
+        summary = await self.choose("none", chat=550)
         for label in ("Неаполитанская", "Большая", "Без напитка"):
             self.assertIn(label, summary["text"])
 
     async def test_reset_and_unknown_input_are_isolated_by_user(self):
-        await self.step(message())
-        await self.step(message(user=2))
-        await self.step(callback("pepperoni"))
-        await self.step(callback("margherita", user=2))
-        self.labels(await self.step(message()), PIZZAS)
+        await self.start()
+        await self.start(user=2)
+        await self.choose("pepperoni")
+        await self.choose("margherita", user=2)
+        self.labels(await self.start(), PIZZAS)
         self.bot.reset_mock()
-        for update in (
-            message(" /start"),
-            message("/start@bot"),
-            message(None),
-            callback("large"),
-            callback("unknown"),
-        ):
-            await self.dispatcher.dispatch(update)
+        for text in (" /start", "/start@bot", None):
+            message = SimpleNamespace(text=text, from_user=SimpleNamespace(id=1))
+            await handle_message(message, self.bot, self.storage)
+        for option in ("large", "unknown"):
+            callback = SimpleNamespace(
+                data=option, from_user=SimpleNamespace(id=1), message=SimpleNamespace()
+            )
+            await handle_callback_query(callback, self.bot, self.storage)
         self.assertEqual(self.bot.mock_calls, [])
-        await self.step(callback("hawaiian"))
-        await self.step(callback("medium"))
-        summary = await self.step(callback("juice"))
+        await self.choose("hawaiian")
+        await self.choose("medium")
+        summary = await self.choose("juice")
         self.assertIn("Гавайская", summary["text"])
         self.assertNotIn("Пепперони", summary["text"])
-        await self.step(callback("small", user=2))
-        other = await self.step(callback("mors", user=2))
+        await self.choose("small", user=2)
+        other = await self.choose("mors", user=2)
         self.assertIn("Маргарита", other["text"])
