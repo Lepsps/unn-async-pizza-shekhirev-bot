@@ -119,6 +119,20 @@ class HTTPTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("cola", size["sendMessage"][0]["reply_markup"])
             for name in methods:
                 size[name][1].set_result(MESSAGE if name == "sendMessage" else True)
+
+            # Неизвестная кнопка и повторный выбор размера не меняют заказ.
+            pizza["getUpdates"][1].set_result(
+                [click(13, "unknown"), click(14, "small"), click(15, "none")]
+            )
+            drink = await collect(*methods, "getUpdates")
+            self.assertEqual(drink["getUpdates"][0]["offset"], "16")
+            self.assertEqual(drink["deleteMessage"][0]["message_id"], "15")
+            self.assertEqual(drink["answerCallbackQuery"][0]["callback_query_id"], "15")
+            summary = drink["sendMessage"][0]["text"]
+            for label in ("Пепперони", "Большая", "Без напитка"):
+                self.assertIn(label, summary)
+            for name in methods:
+                drink[name][1].set_result(MESSAGE if name == "sendMessage" else True)
         finally:
             task.cancel()
             with self.assertRaises(asyncio.CancelledError):

@@ -11,35 +11,19 @@ if TYPE_CHECKING:
     from aiogram.types import CallbackQuery
 
 
-async def handle_callback_query(
-    callback: CallbackQuery, bot: Bot, order_storage: OrderStorage
+async def next_prompt(
+    callback: CallbackQuery,
+    bot: Bot,
+    order_storage: OrderStorage,
+    *,
+    text: str,
+    options: dict[str, str] | None,
+    next_draft: OrderDraft | None,
 ) -> None:
     message = callback.message
-    option = callback.data
-    if message is None or option is None:
+    if message is None:
         return
-
     user_id = callback.from_user.id
-    draft = order_storage.get(user_id)
-    if draft is None:
-        return
-
-    if draft.pizza is None:
-        if option not in pizza_menu.PIZZAS:
-            return
-        text, options = "Выбери размер:", pizza_menu.SIZES
-        next_draft = OrderDraft(pizza=option)
-    elif draft.size is None:
-        if option not in pizza_menu.SIZES:
-            return
-        text, options = "Выбери напиток:", pizza_menu.DRINKS
-        next_draft = OrderDraft(pizza=draft.pizza, size=option)
-    else:
-        if option not in pizza_menu.DRINKS:
-            return
-        text = pizza_menu.format_order_summary(draft.pizza, draft.size, option)
-        options = None
-        next_draft = None
 
     # Даже при ошибке одного метода ждём остальные до следующего шага.
     sent, deleted, answered = await asyncio.gather(

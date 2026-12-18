@@ -6,7 +6,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-from bot.handlers.callback_query import handle_callback_query
+from bot.handlers.choose_drink import choose_drink
+from bot.handlers.choose_pizza import choose_pizza
+from bot.handlers.choose_size import choose_size
 from bot.handlers.message import handle_message
 from bot.sqlite_storage import SQLiteStorage
 
@@ -36,7 +38,7 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
         self.bot.answer_callback_query.assert_not_called()
         return self.sent_message(chat)
 
-    async def choose(self, data, user=1, chat=-100):
+    async def choose(self, handler, data, user=1, chat=-100):
         self.bot.reset_mock()
         callback = SimpleNamespace(
             data=data,
@@ -44,7 +46,7 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
             from_user=SimpleNamespace(id=user),
             message=SimpleNamespace(chat=SimpleNamespace(id=chat), message_id=3),
         )
-        await handle_callback_query(callback, self.bot, self.storage)
+        await handler(callback, self.bot, self.storage)
         self.bot.delete_message.assert_awaited_once_with(chat_id=chat, message_id=3)
         self.bot.answer_callback_query.assert_awaited_once_with(
             callback_query_id="click"
@@ -71,44 +73,44 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
         for pizza, size, drink in product(PIZZAS, SIZES, DRINKS):
             with self.subTest(pizza=pizza, size=size, drink=drink):
                 pizzas = self.labels(await self.start(), PIZZAS)
-                sizes = self.labels(await self.choose(pizza), SIZES)
-                drinks = self.labels(await self.choose(size), DRINKS)
+                sizes = self.labels(await self.choose(choose_pizza, pizza), SIZES)
+                drinks = self.labels(await self.choose(choose_size, size), DRINKS)
                 self.assertEqual(drinks["none"], "Без напитка")
-                summary = await self.choose(drink)
+                summary = await self.choose(choose_drink, drink)
                 for label in (pizzas[pizza], sizes[size], drinks[drink]):
                     self.assertIn(label, summary["text"])
 
     async def test_order_survives_restart_and_change_of_chat(self):
         await self.start()
-        await self.choose("napoletano")
-        await self.choose("large")
+        await self.choose(choose_pizza, "napoletano")
+        await self.choose(choose_size, "large")
         self.storage.close()
         self.open_db()
-        summary = await self.choose("none", chat=550)
+        summary = await self.choose(choose_drink, "none", chat=550)
         for label in ("Неаполитанская", "Большая", "Без напитка"):
             self.assertIn(label, summary["text"])
 
-    async def test_reset_and_unknown_input_are_isolated_by_user(self):
+    async def test_reset_and_out_of_order_choices_are_isolated_by_user(self):
         await self.start()
         await self.start(user=2)
-        await self.choose("pepperoni")
-        await self.choose("margherita", user=2)
+        await self.choose(choose_pizza, "pepperoni")
+        await self.choose(choose_pizza, "margherita", user=2)
         self.labels(await self.start(), PIZZAS)
         self.bot.reset_mock()
         for text in (" /start", "/start@bot", None):
             message = SimpleNamespace(text=text, from_user=SimpleNamespace(id=1))
             await handle_message(message, self.bot, self.storage)
-        for option in ("large", "unknown"):
+        for handler, option in ((choose_size, "large"), (choose_drink, "tea")):
             callback = SimpleNamespace(
                 data=option, from_user=SimpleNamespace(id=1), message=SimpleNamespace()
             )
-            await handle_callback_query(callback, self.bot, self.storage)
+            await handler(callback, self.bot, self.storage)
         self.assertEqual(self.bot.mock_calls, [])
-        await self.choose("hawaiian")
-        await self.choose("medium")
-        summary = await self.choose("juice")
+        await self.choose(choose_pizza, "hawaiian")
+        await self.choose(choose_size, "medium")
+        summary = await self.choose(choose_drink, "juice")
         self.assertIn("Гавайская", summary["text"])
         self.assertNotIn("Пепперони", summary["text"])
-        await self.choose("small", user=2)
-        other = await self.choose("mors", user=2)
+        await self.choose(choose_size, "small", user=2)
+        other = await self.choose(choose_drink, "mors", user=2)
         self.assertIn("Маргарита", other["text"])

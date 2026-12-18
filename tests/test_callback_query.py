@@ -5,7 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-from bot.handlers.callback_query import handle_callback_query
+from bot.handlers.choose_size import choose_size
 from bot.sqlite_storage import SQLiteStorage
 from bot.storage import OrderDraft
 
@@ -23,6 +23,13 @@ class CallbackQueryTest(unittest.IsolatedAsyncioTestCase):
             data="medium",
         )
 
+    async def test_size_handler_ignores_a_pizza_selection(self):
+        self.storage.save(42, OrderDraft())
+        self.callback.data = "pepperoni"
+        await choose_size(self.callback, self.bot, self.storage)
+        self.assertEqual(self.storage.get(42), OrderDraft())
+        self.assertEqual(self.bot.mock_calls, [])
+
     async def test_all_three_calls_start_before_any_response(self):
         started = asyncio.Queue()
         release = asyncio.Event()
@@ -36,7 +43,7 @@ class CallbackQueryTest(unittest.IsolatedAsyncioTestCase):
         self.bot.answer_callback_query.side_effect = hold
         async with asyncio.timeout(1):
             task = asyncio.create_task(
-                handle_callback_query(self.callback, self.bot, self.storage)
+                choose_size(self.callback, self.bot, self.storage)
             )
             try:
                 for _ in range(3):
@@ -54,7 +61,7 @@ class CallbackQueryTest(unittest.IsolatedAsyncioTestCase):
     async def test_failed_next_menu_keeps_previous_order_step(self):
         self.bot.send_message.side_effect = OSError()
         with self.assertRaises(OSError):
-            await handle_callback_query(self.callback, self.bot, self.storage)
+            await choose_size(self.callback, self.bot, self.storage)
         self.assertEqual(self.storage.get(42), self.draft)
         self.bot.delete_message.assert_awaited_once()
         self.bot.answer_callback_query.assert_awaited_once()
@@ -62,7 +69,7 @@ class CallbackQueryTest(unittest.IsolatedAsyncioTestCase):
     async def test_failed_deletion_still_answers_and_saves_choice(self):
         self.bot.delete_message.side_effect = OSError()
         with self.assertRaises(OSError):
-            await handle_callback_query(self.callback, self.bot, self.storage)
+            await choose_size(self.callback, self.bot, self.storage)
         self.bot.answer_callback_query.assert_awaited_once()
         self.assertEqual(
             self.storage.get(42), OrderDraft(pizza="pepperoni", size="medium")
